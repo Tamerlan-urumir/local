@@ -6,6 +6,14 @@ import struct
 import subprocess
 import sys
 from pathlib import Path
+# Исправление кодировки консоли Windows и GitHub Actions
+os.environ["PYTHONIOENCODING"] = "utf-8"
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 ROOT = Path(__file__).resolve().parent
 APP = ROOT / "rolling_mill_app_optimized.py"
