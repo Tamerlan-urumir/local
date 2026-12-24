@@ -1,0 +1,148 @@
+name: Build Rolling Mill App for all platforms
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x86_64
+            os: ubuntu-22.04
+            kind: linux
+          - target: windows-x86
+            os: windows-latest
+            kind: windows
+            architecture: x86
+          - target: windows-x64
+            os: windows-latest
+            kind: windows
+            architecture: x64
+
+    steps:
+      - name: Download project files
+        uses: actions/checkout@v4
+
+      # Supports either files directly in the repository root or inside
+      # the folder produced when the ZIP itself was uploaded to GitHub.
+      - name: Find project folder
+        id: project
+        shell: pwsh
+        run: |
+          $candidates = @('.', 'RollingMillApp_CrossPlatform')
+          $projectDir = $null
+          foreach ($candidate in $candidates) {
+            $base = Join-Path $env:GITHUB_WORKSPACE $candidate
+            $required = @(
+              'rolling_mill_app_optimized.py',
+              'CCCCCTM_catalogs.json',
+              'build_app.py'
+            )
+            $complete = $true
+            foreach ($file in $required) {
+              if (-not (Test-Path (Join-Path $base $file))) {
+                $complete = $false
+                break
+              }
+            }
+            if ($complete) {
+              $projectDir = $candidate
+              break
+            }
+          }
+          if ($null -eq $projectDir) {
+            Write-Host 'Files found in repository:'
+            Get-ChildItem -Path $env:GITHUB_WORKSPACE -Recurse -File |
+              Select-Object -ExpandProperty FullName
+            throw 'Не найдены rolling_mill_app_optimized.py, CCCCCTM_catalogs.json и build_app.py. Загрузите файлы проекта в корень репозитория или в папку RollingMillApp_CrossPlatform.'
+          }
+          "dir=$projectDir" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Project folder: $projectDir"
+
+      - name: Install Linux GUI dependencies and Python
+        if: matrix.kind == 'linux'
+        working-directory: ${{ steps.project.outputs.dir }}
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3 python3-venv python3-tk zip
+          python3 -m venv --system-site-packages .venv
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/python -m pip install 'pyinstaller>=6.10,<7'
+
+      - name: Set up Windows Python
+        if: matrix.kind == 'windows'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: ${{ matrix.architecture }}
+
+      - name: Install Windows build dependencies
+        if: matrix.kind == 'windows'
+        working-directory: ${{ steps.project.outputs.dir }}
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install 'pyinstaller>=6.10,<7'
+
+      - name: Test and build Linux binary
+        if: matrix.kind == 'linux'
+        working-directory: ${{ steps.project.outputs.dir }}
+        shell: bash
+        run: .venv/bin/python build_app.py
+
+      - name: Test and build Windows executable
+        if: matrix.kind == 'windows'
+        working-directory: ${{ steps.project.outputs.dir }}
+        shell: pwsh
+        run: python build_app.py
+
+      - name: Upload platform binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: RollingMillApp-${{ matrix.target }}
+          path: ${{ steps.project.outputs.dir }}/dist/RollingMillApp-*
+          if-no-files-found: error
+          retention-days: 30
+
+  package:
+    name: Assemble all platform builds
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Download platform binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: RollingMillApp-*
+          path: release
+          merge-multiple: true
+
+      - name: Create combined archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$(find release -maxdepth 1 -type f -name 'RollingMillApp-*' -print -quit)"
+          cd release
+          zip -9 ../RollingMillApp_AllPlatforms.zip RollingMillApp-*
+          cd ..
+          sha256sum RollingMillApp_AllPlatforms.zip > RollingMillApp_AllPlatforms.sha256
+
+      - name: Upload combined package
+        uses: actions/upload-artifact@v4
+        with:
+          name: RollingMillApp-AllPlatforms
+          path: |
+            RollingMillApp_AllPlatforms.zip
+            RollingMillApp_AllPlatforms.sha256
+          if-no-files-found: error
+          retention-days: 30
